@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Neon Arena</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&display=swap');
+        body { margin: 0; background: #050505; color: white; font-family: 'Orbitron'; overflow: hidden; }
+        canvas { display: block; }
+        
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; display: flex; justify-content: center; align-items: center;
+        }
+        
+        .card {
+            background: rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(15px);
+            border: 1px solid rgba(255,255,255,0.2);
+            padding: 40px; border-radius: 20px; text-align: center;
+            pointer-events: auto; min-width: 300px;
+            box-shadow: 0 0 50px rgba(0,0,0,0.5);
+        }
+        
+        .hidden { display: none !important; }
+        
+        h1 { margin: 0 0 20px 0; text-shadow: 0 0 10px cyan; }
+        
+        input {
+            background: transparent; border: 2px solid cyan; color: white;
+            padding: 10px; font-size: 1.5rem; text-align: center; width: 150px;
+            margin: 10px 0; border-radius: 5px; text-transform: uppercase;
+        }
+        
+        button {
+            background: cyan; border: none; padding: 15px 30px;
+            font-size: 1.1rem; font-weight: bold; cursor: pointer;
+            width: 100%; margin-top: 10px; border-radius: 5px;
+            font-family: 'Orbitron'; transition: 0.2s;
+        }
+        button:hover { transform: scale(1.05); box-shadow: 0 0 15px cyan; }
+        button:disabled { background: #555; cursor: not-allowed; transform: none; box-shadow: none; color: #888; }
+        button.secondary { background: transparent; border: 1px solid white; color: white; }
+        
+        .code-display {
+            font-size: 3rem; letter-spacing: 5px; border: 2px dashed cyan;
+            padding: 10px; margin: 20px 0;
+        }
+        
+        #player-list { text-align: left; margin: 20px 0; }
+        .p-item { padding: 5px; border-bottom: 1px solid rgba(255,255,255,0.1); }
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="ui-layer">
+        
+        <div id="menu" class="card">
+            <h1>NEON ARENA</h1>
+            <button onclick="createRoom()">CREATE ROOM</button>
+            <div style="margin: 20px 0; opacity: 0.5;">- OR -</div>
+            <input id="code-input" placeholder="CODE" maxlength="4">
+            <button class="secondary" onclick="joinRoom()">JOIN ROOM</button>
+            <p id="error-msg" style="color: red; height: 20px;"></p>
+        </div>
+
+        <div id="lobby" class="card hidden">
+            <h2>ROOM CODE</h2>
+            <div id="room-code-display" class="code-display">????</div>
+            <div id="player-list"></div>
+            <button onclick="startGame()">START GAME</button>
+        </div>
+
+        <div id="gameover" class="card hidden">
+            <h1 id="winner-text">GAME OVER</h1>
+            <button id="rematch-btn" onclick="voteRematch()">REMATCH</button>
+            <button class="secondary" onclick="location.reload()">MAIN MENU</button>
+        </div>
+
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script>
+        const socket = io();
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // State
+        let myId = null;
+        let players = {};
+        let arenaRadius = 350;
+        let explosions = [];
+
+        // --- RESIZE ---
+        function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // --- UI FUNCTIONS ---
+        function createRoom() { socket.emit('createRoom'); }
+        function joinRoom() {
+            const code = document.getElementById('code-input').value;
+            if(code.length === 4) socket.emit('joinRoom', code);
+        }
+        function startGame() { socket.emit('startGame'); }
+        
+        function voteRematch() {
+            const btn = document.getElementById('rematch-btn');
+            btn.disabled = true;
+            btn.innerText = "WAITING...";
+            socket.emit('voteRematch');
+        }
+
+        // --- SOCKET EVENTS ---
+        socket.on('roomJoined', (data) => {
+            myId = data.id;
+            document.getElementById('menu').classList.add('hidden');
+            document.getElementById('lobby').classList.remove('hidden');
+            document.getElementById('room-code-display').innerText = data.code;
+        });
+
+        socket.on('errorMsg', (msg) => {
+            document.getElementById('error-msg').innerText = msg;
+        });
+
+        socket.on('updateLobby', (roomPlayers) => {
+            players = roomPlayers;
+            const list = document.getElementById('player-list');
+            list.innerHTML = Object.values(players).map((p, i) => 
+                `<div class="p-item" style="color:${p.color}">Player ${i+1} ${p.id === myId ? '(YOU)' : ''}</div>`
+            ).join('');
+        });
+
+        socket.on('gameStarted', () => {
+            document.getElementById('lobby').classList.add('hidden');
+            document.getElementById('gameover').classList.add('hidden');
+            
+            // Reset Rematch Button for next time
+            const btn = document.getElementById('rematch-btn');
+            btn.disabled = false;
+            btn.innerText = "REMATCH";
+        });
+
+        socket.on('tick', (data) => {
+            players = data.players;
+            arenaRadius = data.r;
+        });
+
+        socket.on('gameOver', (winnerId) => {
+            const txt = document.getElementById('winner-text');
+            txt.innerText = winnerId === myId ? "VICTORY!" : "DEFEAT";
+            txt.style.color = winnerId === myId ? "#00ff66" : "#ff0055";
+            document.getElementById('gameover').classList.remove('hidden');
+        });
+        
+        socket.on('rematchUpdate', (data) => {
+            const btn = document.getElementById('rematch-btn');
+            if (btn.disabled) {
+                btn.innerText = `WAITING (${data.votes}/${data.total})`;
+            }
+        });
+
+        socket.on('explosion', (data) => {
+            explosions.push({...data, life: 1.0});
+        });
+        
+        socket.on('collision', (data) => {
+             explosions.push({...data, life: 0.5, color: '#fff'});
+        });
+
+        // --- INPUT ---
+        const sendInput = (val) => socket.emit('input', val);
+        
+        window.addEventListener('mousedown', () => sendInput(true));
+        window.addEventListener('mouseup', () => sendInput(false));
+        window.addEventListener('keydown', (e) => { if(e.code==='Space') sendInput(true); });
+        window.addEventListener('keyup', (e) => { if(e.code==='Space') sendInput(false); });
+        window.addEventListener('touchstart', (e) => { e.preventDefault(); sendInput(true); });
+        window.addEventListener('touchend', (e) => { e.preventDefault(); sendInput(false); });
+
+        // --- RENDER LOOP ---
+        function draw() {
+            ctx.fillStyle = '#050505';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            const cx = canvas.width/2, cy = canvas.height/2;
+
+            // Arena
+            ctx.beginPath();
+            ctx.arc(cx, cy, arenaRadius, 0, Math.PI*2);
+            ctx.strokeStyle = `hsl(${(Date.now()/20)%360}, 70%, 50%)`;
+            ctx.lineWidth = 5; ctx.stroke();
+            ctx.fillStyle = 'rgba(20,30,40,0.5)'; ctx.fill();
+
+            // Players
+            ctx.save();
+            ctx.translate(cx, cy);
+            
+            Object.values(players).forEach(p => {
+                if(!p.alive) return;
+                ctx.save();
+                ctx.translate(p.x, p.y);
+                ctx.rotate(p.angle);
+                
+                ctx.shadowBlur = 15; ctx.shadowColor = p.color;
+                ctx.fillStyle = p.color;
+                ctx.beginPath(); ctx.arc(0,0, 20, 0, Math.PI*2); ctx.fill();
+                
+                if(p.id === myId) {
+                    ctx.strokeStyle = 'white'; ctx.lineWidth = 3;
+                    ctx.strokeRect(-25,-25,50,50);
+                }
+                
+                ctx.fillStyle = 'white';
+                ctx.beginPath(); ctx.moveTo(10,0); ctx.lineTo(-5,-5); ctx.lineTo(-5,5); ctx.fill();
+                ctx.restore();
+            });
+
+            explosions.forEach((e, i) => {
+                ctx.fillStyle = e.color; ctx.globalAlpha = e.life;
+                ctx.beginPath(); ctx.arc(e.x, e.y, 10+Math.random()*15, 0, Math.PI*2); ctx.fill();
+                e.life -= 0.05;
+                if(e.life<=0) explosions.splice(i,1);
+            });
+            
+            ctx.restore();
+            requestAnimationFrame(draw);
+        }
+        draw();
+    </script>
+</body>
+</html>
